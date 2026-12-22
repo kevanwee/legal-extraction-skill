@@ -15,8 +15,8 @@ documents say and where.
 Extract only from the documents the user supplied. If you cannot find or read one, stop and say
 so. Never substitute another file, and never use a file from inside a skills folder: those are
 examples, and `add-source` refuses them. A listing of all files can be cut short by the installed
-skills, so list the user's own folder before deciding that no document was supplied. `add-source` returns the document's opening lines; check
-that the title and parties are the ones the user means before extracting anything.
+skills, so list the user's own folder before deciding that no document was supplied. `add-source`
+returns the document's opening lines; check that the title and parties are the ones the user means before extracting anything.
 
 ## Prepare
 
@@ -61,7 +61,8 @@ a not-found value carries text, or a declared field was not addressed. Fix failu
 edit offsets by hand.
 
 `export <run>` prints the `extraction@1` result for a workflow, including the check status
-and limitations. In conversation, start with the file name and parties of each document, then give each value with its quote and source, then the
+and limitations. In conversation, start with the file name and parties of each
+document, then give each value with its quote and source, then the
 not-found and ambiguous fields, then the limitations.
 
 A passing check shows that values are quoted accurately from the saved sources. It does not
