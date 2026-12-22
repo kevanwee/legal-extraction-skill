@@ -45,8 +45,8 @@ Copy `skills/source-span-extraction` into your project's `.claude/skills/` or `.
 ## Use
 
 See [SKILL.md](skills/source-span-extraction/SKILL.md). In short: `init` a private run with
-the fields to extract, `add-source` each document (with a recorded text transformation for
-PDF, Word or HTML), `record` each field, then `check` and `export`.
+the fields to extract, `add-source` each document (Word files are read directly; PDF or HTML
+needs a recorded text transformation), `record` each field, then `check` and `export`.
 
 ## Related
 

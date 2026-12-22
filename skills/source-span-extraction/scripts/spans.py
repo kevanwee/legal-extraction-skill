@@ -21,6 +21,8 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+from docx_text import docx_not_read, docx_text
+
 ID = re.compile(r"[A-Za-z][A-Za-z0-9_-]*\Z")
 FIELD = re.compile(r"[a-z][a-z0-9_]{0,62}\Z")
 STATUSES = ("found", "not-found", "ambiguous")
@@ -111,15 +113,25 @@ def cmd_add_source(args):
     original = Path(args.file)
     if not original.is_file():
         raise UsageError(f"No such file: {original}")
+    parts = [p.lower() for p in original.resolve().parts]
+    if any(a in (".claude", ".agents", ".codex") and b == "skills" for a, b in zip(parts, parts[1:])):
+        raise UsageError(f"{original} is inside an installed skill, so it is a bundled example and not the "
+                         "user's document. Use the file the user supplied.")
+    if args.text and not args.transformation:
+        raise UsageError("--text needs --transformation describing how the text was produced")
+    word = original.suffix.lower() == ".docx" and not args.text
+    content = docx_text(original) if word else None  # read before anything is written
+    not_read = docx_not_read(original) if word else []
     folder = run / "sources" / args.id
     folder.mkdir(parents=True, exist_ok=False)
     kept = folder / ("original" + original.suffix)
     shutil.copyfile(original, kept)
     if args.text:
-        if not args.transformation:
-            raise UsageError("--text needs --transformation describing how the text was produced")
         text_path = folder / "text.txt"
         shutil.copyfile(args.text, text_path)
+    elif word:
+        text_path = folder / "text.txt"
+        text_path.write_text(content, encoding="utf-8", newline="\n")
     else:
         try:
             kept.read_text(encoding="utf-8")
@@ -129,10 +141,15 @@ def cmd_add_source(args):
     record = {"id": args.id, "title": args.title, "reference": args.reference or str(original),
               "original": kept.relative_to(run).as_posix(), "original_sha256": sha256(kept),
               "text": text_path.relative_to(run).as_posix(), "text_sha256": sha256(text_path),
-              "transformation": args.transformation or "none: original is UTF-8 text"}
+              "transformation": args.transformation or (
+                  "read from .docx with Word's automatic numbering; table of contents left out"
+                  if word else "none: original is UTF-8 text")}
     data["sources"].append(record)
+    data["gaps"] += [f"{args.id}: {note}" for note in not_read]
     save(run, data)
-    return {"status": "added", "source": record}
+    opening = [line.strip() for line in source_text(run, record).splitlines() if line.strip()][:5]
+    return {"status": "added", "opening": " / ".join(line[:160] for line in opening), "not_read": not_read,
+            "source": record}
 
 
 def cmd_record(args):
@@ -273,6 +290,7 @@ def parser():
 
 def main(argv=None):
     args = parser().parse_args(argv)
+    sys.stdout.reconfigure(encoding="utf-8")  # Windows consoles default to a legacy code page
     handlers = {"init": cmd_init, "add-source": cmd_add_source, "record": cmd_record, "check": cmd_check, "export": cmd_export}
     try:
         result = handlers[args.command](args)

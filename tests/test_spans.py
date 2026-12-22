@@ -4,12 +4,49 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "skills" / "source-span-extraction" / "scripts" / "spans.py"
 CONTRACT = ("SYNTHETIC SUPPLY AGREEMENT\n\n12. Governing law\nThis Agreement is governed by the laws of\n"
             "Singapore.\n\n13. Notices\nNotice may be given by email. Notice is deemed received on the next "
             "Business Day.\n\n14. Term\nThis Agreement commences on 1st January 2026.\n")
+
+W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+
+
+def make_docx(path):
+    """A small synthetic Word contract whose clause numbers exist only in its styles."""
+    def run(text, tag="t"):
+        return f"<w:r><w:{tag}>{text}</w:{tag}></w:r>"
+
+    def para(text, level=None):
+        style = f'<w:pPr><w:pStyle w:val="L{level}"/></w:pPr>' if level is not None else ""
+        return f"<w:p>{style}{run(text)}</w:p>"
+
+    def part(root, body):
+        return f'<w:{root} xmlns:w="{W}">{body}</w:{root}>'
+
+    body = (para("SYNTHETIC SERVICES AGREEMENT") + para("between Alpha Pte. Ltd. and Beta Ltd.")
+            + para("Liability", 0)
+            + para("The aggregate liability of each party shall not exceed the Fees paid.", 1)
+            + f'<w:p>{run("Kept words.")}<w:del>{run("Deleted words.", "delText")}</w:del></w:p>')
+    styles = "".join(
+        f'<w:style w:type="paragraph" w:styleId="L{i}"><w:name w:val="L{i}"/><w:pPr><w:numPr>'
+        f'<w:ilvl w:val="{i}"/><w:numId w:val="1"/></w:numPr></w:pPr></w:style>' for i in (0, 1))
+    levels = "".join(
+        f'<w:lvl w:ilvl="{i}"><w:start w:val="{start}"/><w:numFmt w:val="decimal"/>'
+        f'<w:lvlText w:val="{text}"/></w:lvl>'
+        for i, start, text in ((0, 7, "%1."), (1, 1, "%1.%2")))
+    numbering = (f'<w:abstractNum w:abstractNumId="0">{levels}</w:abstractNum>'
+                 '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>')
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("word/document.xml", part("document", f"<w:body>{body}</w:body>"))
+        z.writestr("word/styles.xml", part("styles", styles))
+        z.writestr("word/numbering.xml", part("numbering", numbering))
+        z.writestr("word/footnotes.xml",
+                   part("footnotes", f"<w:footnote>{para('A side note.')}</w:footnote>"))
+    return path
 
 
 class SpanTests(unittest.TestCase):
@@ -90,6 +127,33 @@ class SpanTests(unittest.TestCase):
         joined = " ".join(self.call("check", self.run_dir, expect=1)["errors"])
         self.assertIn("not-found needs a note", joined)
         self.assertIn("ambiguous needs at least two spans", joined)
+
+    def test_word_source_is_read_directly_with_the_numbers_word_shows(self):
+        contract = make_docx(Path(self.tmp.name) / "client.docx")
+        added = self.call("add-source", self.run_dir, contract, "--id", "D2", "--title", "Client contract")
+        self.assertIn("SYNTHETIC SERVICES AGREEMENT", added["opening"])
+        self.assertIn("Alpha Pte. Ltd.", added["opening"])
+        self.assertIn("automatic numbering", added["source"]["transformation"])
+        self.assertIn("footnotes", " ".join(added["not_read"]))
+        self.assertIn("footnotes", " ".join(self.call("export", self.run_dir)["limitations"]))
+        entry = self.call("record", self.run_dir, "--field", "governing_law", "--status", "found", "--value", "x",
+                          "--quote", "D2", "7.1 The aggregate liability", "--note", "test")["entry"]
+        self.assertEqual(entry["spans"][0]["doc_id"], "D2")
+
+    def test_a_file_inside_an_installed_skill_is_refused_as_a_source(self):
+        folder = Path(self.tmp.name) / ".claude" / "skills" / "other" / "examples"
+        folder.mkdir(parents=True)
+        (folder / "sample-msa.md").write_text(CONTRACT, encoding="utf-8")
+        error = self.call("add-source", self.run_dir, folder / "sample-msa.md", "--id", "D2", "--title", "x", expect=2)
+        self.assertIn("installed skill", error["error"])
+        self.assertFalse((self.run_dir / "sources" / "D2").exists())
+
+    def test_a_refused_source_can_be_added_again(self):
+        broken = Path(self.tmp.name) / "broken.docx"
+        broken.write_bytes(b"nope")
+        self.call("add-source", self.run_dir, broken, "--id", "D2", "--title", "x", expect=2)
+        make_docx(broken)
+        self.call("add-source", self.run_dir, broken, "--id", "D2", "--title", "x")
 
 
 if __name__ == "__main__":
