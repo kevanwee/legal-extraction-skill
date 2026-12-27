@@ -1,0 +1,10 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "legal-extraction-skill",
+  "description": "Extract fields from documents, each tied to its exact source text.",
+  "author": {
+    "name": "Kevan Wee"
+  },
+  "repository": "https://github.com/kevanwee/legal-extraction-skill",
+  "license": "MIT"
+}
