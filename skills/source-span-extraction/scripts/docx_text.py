@@ -1,7 +1,7 @@
 """Read a Word file as text with the clause numbers Word displays. Standard library only.
 
 Contracts usually number clauses through paragraph styles, so the numbers are not in the text.
-playbook-as-code and legal-extraction-skill carry the same file; keep the two in step.
+playbook-as-code, legal-extraction-skill and word-redline carry the same file; keep them in step.
 """
 
 from __future__ import annotations
@@ -199,21 +199,28 @@ def _inside(el, stop=None):
             yield from _inside(child, stop)
 
 
+def _mark_removed(p):
+    mark = p.find(f"{{{W}}}pPr/{{{W}}}rPr")
+    return mark is not None and any(
+        mark.find(f"{{{W}}}{tag}") is not None for tag in ("del", "moveFrom"))
+
+
 def docx_text(path) -> str:
     """One line per paragraph, "7.2 The Supplier's liability ...", tables included.
 
-    Tracked insertions are kept and tracked deletions left out. The table of contents is left
+    Tracked insertions are kept and tracked deletions left out. A paragraph whose end is deleted
+    joins the next one and takes no number, as in Word. The table of contents is left
     out because its lines repeat the clause numbers and headings.
     """
     z, root = _open(path)
-    numbering, lines = _Numbering(z), []
+    numbering, lines, joined = _Numbering(z), [], ""
     for p, kind in _inside(root):
         if kind != "p" or not p.tag.startswith(f"{{{W}}}"):
             continue
         style = p.find(f"{{{W}}}pPr/{{{W}}}pStyle")
         if style is not None and re.match(r"TOC\d", style.get(f"{{{W}}}val", ""), re.I):
             continue
-        text = ""
+        text, joined = joined, ""
         for el, tag in _inside(p, stop="p"):
             if tag == "t" and el.tag.startswith(f"{{{W}}}"):
                 text += el.text or ""
@@ -221,7 +228,12 @@ def docx_text(path) -> str:
                 text += " "
             elif tag == "noBreakHyphen":
                 text += "-"
+        if _mark_removed(p):
+            joined = text
+            continue
         lines.append(f"{numbering.label(p)} {text.strip()}".strip())
+    if joined.strip():
+        lines.append(joined.strip())
     return "\n".join(lines) + "\n"
 
 

@@ -27,8 +27,12 @@ def make_docx(path):
     def part(root, body):
         return f'<w:{root} xmlns:w="{W}">{body}</w:{root}>'
 
+    deleted = '<w:rPr><w:del w:id="9" w:author="Beta"/></w:rPr></w:pPr>'
+    struck = (para("", 1).replace("</w:pPr>", deleted).replace("<w:r><w:t></w:t></w:r>", "")
+              .replace("</w:p>", f'<w:del>{run("Struck clause.", "delText")}</w:del></w:p>'))
     body = (para("SYNTHETIC SERVICES AGREEMENT") + para("between Alpha Pte. Ltd. and Beta Ltd.")
             + para("Liability", 0)
+            + struck
             + para("The aggregate liability of each party shall not exceed the Fees paid.", 1)
             + f'<w:p>{run("Kept words.")}<w:del>{run("Deleted words.", "delText")}</w:del></w:p>')
     styles = "".join(
