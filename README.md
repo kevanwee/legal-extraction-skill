@@ -4,6 +4,8 @@ An agent skill for extracting defined fields from legal documents, where every v
 to the exact characters it came from in a saved, hashed copy of the source. Works with Codex
 and Claude Code. The helper is standard-library Python, so it runs anywhere Python 3.11+ does.
 
+Part of [somnoire](https://github.com/kevanwee/somnoire), a stack of skills for legal professionals.
+
 ```
 $ python skills/source-span-extraction/scripts/spans.py record runs/nda --field governing_law \
     --status found --value Singapore --quote D1 "governed by the laws of Singapore"
