@@ -21,7 +21,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from docx_text import docx_not_read, docx_text
+from docx_text import docx_not_read, docx_text, text_signs
 
 ID = re.compile(r"[A-Za-z][A-Za-z0-9_-]*\Z")
 FIELD = re.compile(r"[a-z][a-z0-9_]{0,62}\Z")
@@ -145,6 +145,8 @@ def cmd_add_source(args):
                   "read from .docx with Word's automatic numbering; table of contents left out"
                   if word else "none: original is UTF-8 text")}
     data["sources"].append(record)
+    if not word:
+        not_read = text_signs(source_text(run, record))
     data["gaps"] += [f"{args.id}: {note}" for note in not_read]
     save(run, data)
     opening = [line.strip() for line in source_text(run, record).splitlines() if line.strip()][:5]

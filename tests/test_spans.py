@@ -144,6 +144,20 @@ class SpanTests(unittest.TestCase):
                           "--quote", "D2", "7.1 The aggregate liability", "--note", "test")["entry"]
         self.assertEqual(entry["spans"][0]["doc_id"], "D2")
 
+    def test_text_a_reader_cannot_see_is_reported_with_the_limitations(self):
+        contract = make_docx(Path(self.tmp.name) / "client.docx")
+        hidden = Path(self.tmp.name) / "hidden.docx"
+        with zipfile.ZipFile(contract) as source, zipfile.ZipFile(hidden, "w") as z:
+            for name in source.namelist():
+                z.writestr(name, source.read(name).decode().replace(
+                    "<w:r><w:t>Kept words.", "<w:r><w:rPr><w:vanish/></w:rPr><w:t>Kept words."))
+        plain = Path(self.tmp.name) / "plain.txt"
+        plain.write_text("The Supplier shall inde\u200bmnify the Customer.", encoding="utf-8")
+        for number, (path, quoted) in enumerate(((hidden, "Kept words."), (plain, "u200b")), 2):
+            added = self.call("add-source", self.run_dir, path, "--id", f"D{number}", "--title", "x")
+            self.assertIn(quoted, " ".join(n for n in added["not_read"] if n.startswith("WARNING")))
+        self.assertIn("Kept words.", " ".join(self.call("export", self.run_dir)["limitations"]))
+
     def test_a_file_inside_an_installed_skill_is_refused_as_a_source(self):
         folder = Path(self.tmp.name) / ".claude" / "skills" / "other" / "examples"
         folder.mkdir(parents=True)

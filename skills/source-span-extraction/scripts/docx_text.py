@@ -253,4 +253,243 @@ def docx_not_read(path) -> list[str]:
     if any(tag in ("ins", "del", "moveFrom") for _, tag in _inside(root)) or any(
             True for _ in root.iter(f"{{{W}}}moveFrom")):
         out.append("The file has tracked changes; it was read as if they were all accepted.")
+    return out + docx_hidden(path)
+
+
+_BLANK = "\u00ad\u200b-\u200d\u2060-\u2064\ufeff"
+_LOOKALIKE = (
+    "\u0430\u0435\u043e\u0440\u0441\u0443\u0445\u0456\u0458\u0455\u0410\u0412\u0415\u041a\u041c\u041d"
+    "\u041e\u0420\u0421\u0422\u0425\u0406\u0408\u0405\u03bf\u03bd\u0391\u0392\u0395\u0396\u0397\u0399"
+    "\u039a\u039c\u039d\u039f\u03a1\u03a4\u03a5\u03a7"
+)
+_TEXT_SIGNS = (
+    (
+        rf"\w*[A-Za-z][{_BLANK}]+[A-Za-z]\w*",
+        "Invisible characters inside words, which can defeat a search",
+    ),
+    (
+        "[\u202a-\u202e\u2066-\u2069\U000e0000-\U000e007f]+",
+        "Control characters that can reorder or hide text",
+    ),
+    (
+        rf"\w*(?:[A-Za-z][{_LOOKALIKE}]|[{_LOOKALIKE}][A-Za-z])\w*",
+        "Words that mix look-alike letters from another alphabet",
+    ),
+    (
+        "[\ue000-\uf8ff\U000f0000-\U0010fffd]{3,}",
+        "Text stored as private characters, which looks normal on the page but cannot be read "
+        "from the file",
+    ),
+)
+_HIGHLIGHTS = {
+    "black": "000000",
+    "blue": "0000FF",
+    "cyan": "00FFFF",
+    "green": "00FF00",
+    "magenta": "FF00FF",
+    "red": "FF0000",
+    "yellow": "FFFF00",
+    "white": "FFFFFF",
+    "darkBlue": "00008B",
+    "darkCyan": "008B8B",
+    "darkGreen": "006400",
+    "darkMagenta": "800080",
+    "darkRed": "8B0000",
+    "darkYellow": "808000",
+    "darkGray": "A9A9A9",
+    "lightGray": "D3D3D3",
+}
+_SMALLEST_READABLE = 6
+_LOWEST_CONTRAST = 1.3
+_MOST_LISTED = 20
+
+
+def text_signs(text) -> list[str]:
+    out = []
+    for pattern, meaning in _TEXT_SIGNS:
+        found = re.findall(pattern, text)
+        if found:
+            shown = ", ".join(dict.fromkeys(ascii(f[:40]) for f in found[:3]))
+            out.append(f"WARNING: {meaning}: {len(found)} found, such as {shown}.")
     return out
+
+
+def _w(tag):
+    return f"{{{W}}}{tag}"
+
+
+def _setting(props, tag):
+    el = props.find(_w(tag)) if props is not None else None
+    return None if el is None else el.get(_w("val"), "1")
+
+
+def _fill(props):
+    shade = props.find(_w("shd")) if props is not None else None
+    if shade is None:
+        return None
+    colour = shade.get(_w("color" if shade.get(_w("val")) == "solid" else "fill"), "auto")
+    return colour if re.fullmatch("[0-9A-Fa-f]{6}", colour) else None
+
+
+def _luminance(colour):
+    parts = [int(colour[i : i + 2], 16) / 255 for i in (0, 2, 4)]
+    r, g, b = (c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in parts)
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def _contrast(one, two):
+    low, high = sorted((_luminance(one), _luminance(two)))
+    return (high + 0.05) / (low + 0.05)
+
+
+class _Looks:
+    def __init__(self, z):
+        root = (
+            ET.fromstring(z.read("word/styles.xml"))
+            if "word/styles.xml" in z.namelist()
+            else ET.Element("none")
+        )
+        self.styles = {s.get(_w("styleId")): s for s in root.iter(_w("style"))}
+        self.defaults = root.find(f"{_w('docDefaults')}/{_w('rPrDefault')}/{_w('rPr')}")
+        self.default_style = next(
+            (
+                i
+                for i, s in self.styles.items()
+                if s.get(_w("default")) == "1" and s.get(_w("type")) == "paragraph"
+            ),
+            None,
+        )
+
+    def chain(self, style):
+        found = []
+        while style in self.styles and self.styles[style] not in found:
+            found.append(self.styles[style])
+            style = _setting(found[-1], "basedOn")
+        return found
+
+    def table_fills(self, table):
+        props = table.find(_w("tblPr"))
+        styles = self.chain(_setting(props, "tblStyle"))
+        shades = [
+            _fill(holder)
+            for s in styles
+            for holder in s.iter()
+            if holder.find(_w("shd")) is not None
+        ]
+        return [f for f in [_fill(props), *shades] if f]
+
+    def why_hidden(self, p, run, grounds):
+        ppr, rpr = p.find(_w("pPr")), run.find(_w("rPr"))
+        paragraph = self.chain(_setting(ppr, "pStyle") or self.default_style)
+        layers = [
+            rpr,
+            *(s.find(_w("rPr")) for s in [*self.chain(_setting(rpr, "rStyle")), *paragraph]),
+            self.defaults,
+        ]
+
+        def first(tag):
+            return next((v for layer in layers if (v := _setting(layer, tag)) is not None), None)
+
+        if first("vanish") not in (None, "0", "false", "off"):
+            return "formatted as hidden"
+        size = first("sz")
+        if size and float(size) <= _SMALLEST_READABLE:
+            return f"{float(size) / 2:g} point type"
+        colour = first("color")
+        if not colour or not re.fullmatch("[0-9A-Fa-f]{6}", colour):
+            return ""
+        near = [
+            _HIGHLIGHTS.get(first("highlight")),
+            *map(_fill, layers),
+            _fill(ppr),
+            *(_fill(s.find(_w("pPr"))) for s in paragraph),
+        ]
+        behind = next(([f] for f in near if f), grounds)
+        if behind and all(_contrast(colour, f) < _LOWEST_CONTRAST for f in behind):
+            return "the same colour as its background"
+        return ""
+
+
+def _runs(el, looks, grounds=("FFFFFF",), p=None):
+    for child in el:
+        tag = child.tag.rsplit("}", 1)[-1]
+        if tag in ("Fallback", "moveFrom", "del"):
+            continue
+        behind, paragraph = grounds, p
+        if tag == "p" and child.tag == _w("p"):
+            paragraph = child
+        elif tag == "tbl":
+            behind = [*grounds, *looks.table_fills(child)]
+        elif tag == "tc" and _fill(child.find(_w("tcPr"))):
+            behind = [_fill(child.find(_w("tcPr")))]
+        elif tag == "txbxContent":
+            behind = []
+        if tag == "r" and child.tag == _w("r") and paragraph is not None:
+            words = "".join(t.text or "" for t in child.findall(_w("t")))
+            if words:
+                yield (
+                    paragraph,
+                    words,
+                    looks.why_hidden(paragraph, child, behind) if words.strip() else None,
+                )
+        yield from _runs(child, looks, behind, paragraph)
+
+
+def _hidden_passages(z, root):
+    out, passage, words, last_p, last_why = [], "", "", None, ""
+
+    def close():
+        if last_why and re.search(r"\w", words):
+            out.append((last_why, words.strip(), passage))
+
+    for p, text, why in _runs(root, _Looks(z)):
+        if p is not last_p:
+            close()
+            passage, words, last_why = "", "", ""
+        if why is None:
+            why = last_why
+        if why != last_why:
+            close()
+            words = ""
+        words = words + text if why else ""
+        passage, last_p, last_why = passage + text, p, why
+    close()
+    return out
+
+
+def _own_fonts(z):
+    if "word/fontTable.xml" not in z.namelist():
+        return []
+    return [
+        f.get(_w("name"))
+        for f in ET.fromstring(z.read("word/fontTable.xml")).iter(_w("font"))
+        if any(c.tag.startswith(_w("embed")) for c in f)
+    ]
+
+
+def docx_hidden(path) -> list[str]:
+    z, root = _open(path)
+    parts = [
+        ET.fromstring(z.read(n))
+        for n in z.namelist()
+        if re.fullmatch(r"word/(header|footer|footnotes|endnotes)\d*\.xml", n)
+    ]
+    found = [passage for part in [root, *parts] for passage in _hidden_passages(z, part)]
+    out = []
+    for why, words, passage in found[:_MOST_LISTED]:
+        before = passage[: passage.rfind(words)].strip()[-60:]
+        after = f', after "{before}"' if before else ""
+        out.append(
+            f'WARNING: Text a reader cannot see on the page ({why}): "{words[:300]}"{after}.'
+        )
+    if len(found) > _MOST_LISTED:
+        out.append(f"WARNING: {len(found) - _MOST_LISTED} more hidden passages are not listed.")
+    fonts = _own_fonts(z)
+    if fonts:
+        out.append(
+            f"CHECK: The file carries its own copy of {len(fonts)} font(s): "
+            f"{', '.join(fonts[:5])}. A changed font can make the page show different words from "
+            "the ones in the file. Compare the parties, sums, dates and governing law with the "
+            "page as Word displays it."
+        )
+    return out + text_signs(docx_text(path))
